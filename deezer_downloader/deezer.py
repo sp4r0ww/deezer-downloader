@@ -238,14 +238,16 @@ def download_song(song: dict, output_file: str) -> None:
     try:
         with session.get(url, stream=True) as response:
             response.raise_for_status()
-            # an interrupted download must not look like a finished one (existing files are skipped)
+            # the file gets its final name when it is complete and tagged: existing files are skipped
+            # and a media server could already scan the directory
             partial_file = output_file + ".part"
             with open(partial_file, "w+b") as fo:
                 decryptfile(response, key, fo)
-            os.replace(partial_file, output_file)
-        write_song_metadata(output_file, song, is_flac)
-    except MutagenError as e:
-        print(f"Warning: Could not write metadata to file: {e}")
+        try:
+            write_song_metadata(partial_file, song, is_flac)
+        except MutagenError as e:
+            print(f"Warning: Could not write metadata to file: {e}")
+        os.replace(partial_file, output_file)
     except Exception as e:
         raise DeezerApiException(f"Could not write song to disk: {e}") from e
     print("Download finished: {}".format(output_file))
@@ -298,7 +300,10 @@ def write_song_metadata(output_file: str, song: dict, is_flac: bool) -> None:
     if "album_Data" in globals() and "PHYSICAL_RELEASE_DATE" in album_Data:
         set_metadata(audio, "date", album_Data.get("PHYSICAL_RELEASE_DATE")[:4])
 
-    set_metadata(audio, "picture", downloadpicture(song["ALB_PICTURE"]))
+    try:
+        set_metadata(audio, "picture", downloadpicture(song["ALB_PICTURE"]))
+    except requests.exceptions.RequestException as e:
+        print(f"Warning: Could not download cover: {e}")
     set_metadata(audio, "albumartist", song.get('ALB_ART_NAME', song.get('ART_NAME', None)))
 
     if is_flac:

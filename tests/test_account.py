@@ -126,6 +126,43 @@ def test_interrupted_download_leaves_no_song(monkeypatch, tmp_path):
     assert not out.exists()
 
 
+@pytest.mark.parametrize("cover_works", [True, False])
+def test_song_is_tagged_before_it_gets_its_name(monkeypatch, tmp_path, cover_works):
+    from mutagen.mp3 import MP3
+    out = tmp_path / "song.mp3"
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def raise_for_status(self):
+            pass
+
+    def decryptfile(response, key, fo):
+        fo.write((b"\xff\xfb\x90\x00" + b"\0" * 413) * 20)
+
+    def cover(picture_id):
+        assert not out.exists()
+        if not cover_works:
+            raise deezer.requests.exceptions.ConnectionError("gone")
+        return b"jpg"
+
+    monkeypatch.setattr(deezer, "get_song_url", lambda token: "url")
+    monkeypatch.setattr(deezer, "session", SimpleNamespace(get=lambda *args, **kwargs: Response()))
+    monkeypatch.setattr(deezer, "decryptfile", decryptfile)
+    monkeypatch.setattr(deezer, "downloadpicture", cover)
+    monkeypatch.setattr(deezer, "sound_format", "MP3_320")
+    song_dict = {"TRACK_TOKEN": "t", "SNG_ID": "1", "SNG_TITLE": "Title", "ART_NAME": "Artist", "ALB_PICTURE": "p"}
+    deezer.download_song(song_dict, str(out))
+    tags = MP3(out)
+    assert tags["TIT2"].text == ["Title"]
+    assert ("APIC:Cover" in tags) is cover_works
+    assert [p.name for p in tmp_path.iterdir()] == ["song.mp3"]
+
+
 def test_api_starts_account_only_once(monkeypatch):
     monkeypatch.setattr("deezer_downloader.deezer.init_deezer_session", lambda *args: None)
     from deezer_downloader.web import app as web
