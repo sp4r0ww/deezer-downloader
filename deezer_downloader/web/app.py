@@ -34,14 +34,14 @@ init()
 
 
 # user input validation
-def validate_schema(*parameters_to_check):
+def validate_schema(*parameters_to_check, optional=()):
     def decorator(f):
         @wraps(f)
         def wrapper(*args, **kw):
             j = request.get_json(force=True)
             print("User request: {} with {}".format(request.path, j))
             # check if all parameters are supplied by the user
-            if set(j.keys()) != set(parameters_to_check):
+            if set(j.keys()) - set(optional) != set(parameters_to_check):
                 return jsonify({"error": 'parameters missing, required fields: {}'.format(parameters_to_check)}), 400
             if "type" in j.keys():
                 if j['type'] not in ["album", "track", "artist", "album_track", "artist_album", "artist_top"]:
@@ -55,6 +55,9 @@ def validate_schema(*parameters_to_check):
             if "create_zip" in j.keys():
                 if type(j['create_zip']) is not bool:
                     return jsonify({"error": "create_zip must be a boolean"}), 400
+            if "whole_albums" in j.keys():
+                if type(j['whole_albums']) is not bool:
+                    return jsonify({"error": "whole_albums must be a boolean"}), 400
             if "query" in j.keys():
                 if type(j['query']) is not str:
                     return jsonify({"error": "query is not a string"}), 400
@@ -221,22 +224,27 @@ def youtubedl_download():
 
 
 @app.route('/playlist/deezer', methods=['POST'])
-@validate_schema("playlist_url", "add_to_playlist", "create_zip")
+@validate_schema("playlist_url", "add_to_playlist", "create_zip", optional=("whole_albums",))
 def deezer_playlist_download():
     """
-    downloads songs of a public Deezer playlist.
-    A directory with the name of the playlist will be created.
+    downloads a public Deezer playlist.
+    By default the complete album of every song is downloaded to the albums directory.
+    A directory with the name of the playlist will be created. It contains a m3u8 file
+    with the songs of the playlist (and the songs itself if whole_albums is False).
     para:
         playlist_url: link to a public Deezer playlist (the id of the playlist works too)
         add_to_playlist: True|False (add to mpd playlist)
         create_zip: True|False (create a zip for the playlist)
+        whole_albums: True|False (optional, default: True. False: only download the songs of the playlist)
     """
     user_input = request.get_json(force=True)
-    desc = "Downloading Deezer playlist"
+    whole_albums = user_input.get('whole_albums', True)
+    desc = "Downloading albums of Deezer playlist" if whole_albums else "Downloading Deezer playlist"
     task = sched.enqueue_task(desc, "download_deezer_playlist_and_queue_and_zip",
                               playlist_id=user_input['playlist_url'],
                               add_to_playlist=user_input['add_to_playlist'],
-                              create_zip=user_input['create_zip'])
+                              create_zip=user_input['create_zip'],
+                              whole_albums=whole_albums)
     return jsonify({"task_id": id(task), })
 
 

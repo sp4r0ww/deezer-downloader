@@ -67,7 +67,8 @@ $(document).ready(function() {
         $.post(deezer_downloader_api_root + '/playlist/deezer',
             JSON.stringify({ playlist_url: $('#deezer-playlist-url').val(),
                              add_to_playlist: add_to_playlist,
-                             create_zip: create_zip}),
+                             create_zip: create_zip,
+                             whole_albums: $('#deezer-playlist-whole-albums').prop('checked')}),
             function(data) {
                 console.log(data);
                 $.jGrowl("As you wish", { life: 4000 });

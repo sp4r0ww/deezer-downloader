@@ -177,9 +177,102 @@ def download_deezer_album_and_queue_and_zip(album_id, add_to_playlist, create_zi
     return make_song_paths_relative_to_mpd_root(songs_absolute_location)
 
 
+def download_albums_of_songs(songs):
+    # songs: list of song dicts (e.g. the songs of a playlist)
+    # downloads the complete album of every song to the albums directory. Each album is only downloaded once
+    # return (requested_files, all_files)
+    #   requested_files: files of the songs passed to this function (same order)
+    #   all_files: files of all downloaded albums
+    albums = {}
+    for song in songs:
+        album_id = str(song.get("ALB_ID") or "0")
+        # songs without an album (e.g. uploaded by a user) are handled one by one
+        key = album_id if album_id != "0" else "song-{}".format(song["SNG_ID"])
+        albums.setdefault(key, (album_id, []))[1].append(song)
+    print("Downloading {} albums for {} songs".format(len(albums), len(songs)))
+
+    file_of_song = {}
+    all_files = []
+
+    def download(song):
+        absolute_filename = download_song_and_get_absolute_filename(TYPE_ALBUM, song)
+        file_of_song[str(song["SNG_ID"])] = absolute_filename
+        if absolute_filename not in all_files:
+            all_files.append(absolute_filename)
+
+    for i, (album_id, requested_songs) in enumerate(albums.values()):
+        report_progress(i, len(albums))
+        album_songs = []
+        if album_id != "0":
+            try:
+                album_songs = get_song_infos_from_deezer_website(TYPE_ALBUM, album_id)
+            except Exception as e:
+                print(f"Warning: Could not get album {album_id}: {e}. Only downloading the requested songs...")
+        for song in album_songs:
+            try:
+                download(song)
+            except Exception as e:
+                print(f"Warning: {e}. Continuing with album...")
+        # the album may be unavailable or list the song with a different id
+        for song in requested_songs:
+            if str(song["SNG_ID"]) in file_of_song:
+                continue
+            if album_songs:
+                song = {**song, "ALB_ART_NAME": album_songs[0].get("ALB_ART_NAME") or song["ART_NAME"]}
+            try:
+                download(song)
+            except Exception as e:
+                print(f"Warning: {e}. Continuing with playlist...")
+
+    requested_files = [file_of_song[str(song["SNG_ID"])] for song in songs if str(song["SNG_ID"]) in file_of_song]
+    return requested_files, all_files
+
+
+def create_album_playlist_file(playlist_name, songs_absolute_location):
+    # m3u8 file in the playlist directory with relative links to the songs in the albums directory
+    playlist_name = clean_filename(playlist_name)
+    playlist_dir = os.path.join(config["download_dirs"]["playlists"], playlist_name)
+    os.makedirs(playlist_dir, exist_ok=True)
+    m3u8_file_abs = os.path.join(playlist_dir, "00 {}.m3u8".format(playlist_name))
+    print("Creating m3u8 file: '{}'".format(m3u8_file_abs))
+    with open(m3u8_file_abs, "w", encoding="utf-8") as f:
+        for song in songs_absolute_location:
+            f.write(os.path.relpath(song, playlist_dir) + "\n")
+    return m3u8_file_abs
+
+
+def create_albums_zip_file(playlist_name, requested_files, all_files):
+    # zip layout: <playlist>/<album>/<song> and <playlist>/00 <playlist>.m3u8
+    playlist_name = clean_filename(playlist_name)
+    location_zip_file = os.path.join(config["download_dirs"]["zips"], "{}.zip".format(playlist_name))
+    albums_dir = config["download_dirs"]["albums"]
+    print("Creating zip file '{}'".format(location_zip_file))
+    with ZipFile(location_zip_file, 'w', compression=ZIP_DEFLATED) as zip:
+        for song in all_files:
+            zip.write(song, arcname=os.path.join(playlist_name, os.path.relpath(song, albums_dir)))
+        m3u8 = "".join(os.path.relpath(song, albums_dir) + "\n" for song in requested_files)
+        zip.writestr("{0}/00 {0}.m3u8".format(playlist_name), m3u8)
+    print("Done with the zip")
+    return location_zip_file
+
+
+def download_albums_of_playlist(playlist_name, songs, add_to_playlist, create_zip):
+    requested_files, all_files = download_albums_of_songs(songs)
+    if not all_files:
+        raise DeezerApiException(f"Could not download any song of the playlist '{playlist_name}'")
+    # only the songs of the playlist are queued, not the complete albums
+    update_mpd_db(requested_files, add_to_playlist and len(requested_files) > 0)
+    m3u8_file = create_album_playlist_file(playlist_name, requested_files)
+    if create_zip:
+        return [create_albums_zip_file(playlist_name, requested_files, all_files)]
+    return make_song_paths_relative_to_mpd_root(all_files + [m3u8_file])
+
+
 @sched.register_command()
-def download_deezer_playlist_and_queue_and_zip(playlist_id, add_to_playlist, create_zip):
+def download_deezer_playlist_and_queue_and_zip(playlist_id, add_to_playlist, create_zip, whole_albums=True):
     playlist_name, songs = parse_deezer_playlist(playlist_id)
+    if whole_albums:
+        return download_albums_of_playlist(playlist_name, songs, add_to_playlist, create_zip)
     songs_absolute_location = []
     for i, song in enumerate(songs):
         report_progress(i, len(songs))

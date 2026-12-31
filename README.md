@@ -7,6 +7,7 @@
 ### Features
 - download songs, albums, public playlists from Deezer.com (account is required, free plan is enough)
 - ~~download Spotify playlists (by parsing the Spotify website and download the songs from Deezer)~~ ([currently broken](https://github.com/kmille/deezer-downloader/issues/174#issuecomment-3895518439))
+- download the whole album of every song in a Deezer playlist (default, can be turned off)
 - download as zip file (including m3u8 playlist file)
 - quality: flac or 320 kbit/s mp3 with premium subscription or 128 kbit/s MP3s with free subscription
 - ID3-Tags and embedded album cover
@@ -113,6 +114,12 @@ Dowload finished: /tmp/deezer-downloader/songs/Adele - Set Fire to the Rain.mp3
 Setting state to mission accomplished to worker 0
 worker 0 is done with task: {'track_id': 8086130, 'add_to_playlist': False} (state=mission accomplished)
 ```
+
+### Whole albums of a playlist
+
+This fork downloads the complete album of every song in a Deezer playlist. Each album is downloaded once to the `albums` directory, files that already exist are skipped. The `playlists` directory gets a m3u8 file with just the songs of the playlist, in the order of the playlist. "Download & Play" queues only these songs in mpd.
+
+To download only the songs of the playlist, untick "Download the whole album of every song" (or send `"whole_albums": false` to `/playlist/deezer`).
 
 ## Specific use cases
 
