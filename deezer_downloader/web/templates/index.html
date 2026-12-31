@@ -219,14 +219,17 @@
            </select>
            <select class="form-control" id="album-picker-sort" aria-label="Sort">
              <option value="artist">By artist</option>
+             <option value="title">By album</option>
              <option value="few">Fewest of my songs first</option>
              <option value="many">Most of my songs first</option>
            </select>
-           <button type="button" class="btn btn-sm btn-outline-secondary" id="album-picker-on">Turn on shown</button>
-           <button type="button" class="btn btn-sm btn-outline-secondary" id="album-picker-off">Turn off shown</button>
-           <span class="text-muted" id="album-picker-count"></span>
+           <button type="button" class="btn btn-sm btn-outline-secondary" id="album-picker-on">Turn on</button>
+           <button type="button" class="btn btn-sm btn-outline-secondary" id="album-picker-off">Turn off</button>
+           <span class="text-muted" id="album-picker-count" role="status"></span>
+           <div id="album-picker-letters" role="group" aria-label="First letter"></div>
          </div>
          <div id="album-picker-grid"></div>
+         <button type="button" class="btn btn-outline-info" id="album-picker-more"></button>
        </div>
 
      </div> <!-- end div tab deezer playlists -->

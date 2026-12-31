@@ -126,7 +126,7 @@ To download only the songs of the playlist, untick "Download the whole album of 
 
 "Download all" on the Deezer tab (or a POST of `{}` to `/account/deezer`) downloads the favorite songs, all playlists and all saved albums of the account the `arl` cookie belongs to. Songs of favorite artists are not included. By default the whole album of every song is downloaded, send `"whole_albums": false` for only the songs. You get a m3u8 file for each playlist and one for the favorites.
 
-Click "Choose albums" to see the covers of all albums that would be downloaded and turn off the ones you don't want. The songs of these albums are skipped too. Your choice is saved in the browser and also used if you start the download again. With the api, send the ids as `"excluded_albums": ["123"]`.
+Click "Choose albums" to see the covers of all albums that would be downloaded, sorted by the first letter of the artist or album, and turn off the ones you don't want. The songs of these albums are skipped too. Your choice is saved in the browser and also used if you start the download again. With the api, send the ids as `"excluded_albums": ["123"]`.
 
 With a premium account you can choose FLAC, MP3 320 or both in one run (`"formats": ["FLAC", "MP3_320"]`). The format of the config (`quality`) is saved in the usual directories, the other one in `<base>/mp3` or `<base>/flac`. If a song only exists in one of the formats, the m3u8 files of both formats link to it.
 

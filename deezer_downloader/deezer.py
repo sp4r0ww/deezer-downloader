@@ -2,6 +2,7 @@ import os
 import sys
 import re
 import json
+from functools import lru_cache
 from typing import Optional, Sequence
 
 from deezer_downloader.configuration import config
@@ -483,10 +484,16 @@ def parse_deezer_playlist(playlist_id):
     return playlist_name, json_data['SONGS']['data']
 
 
+# not the session of init_deezer_session: the image server does not need the arl cookie
+# keeps the connections open, that is a lot faster for many covers
+cover_session = requests.Session()
+cover_session.mount("https://", requests.adapters.HTTPAdapter(pool_maxsize=8))
+
+
+@lru_cache(maxsize=1000)
 def get_cover_thumbnail(picture_id: str) -> bytes:
     url = f"https://cdn-images.dzcdn.net/images/cover/{picture_id}/250x250-000000-80-0-0.jpg"
-    # no session: the image server does not need the arl cookie
-    resp = requests.get(url, headers={"User-Agent": USER_AGENT}, proxies=session.proxies, timeout=10)
+    resp = cover_session.get(url, headers={"User-Agent": USER_AGENT}, proxies=session.proxies, timeout=10)
     resp.raise_for_status()
     return resp.content
 

@@ -22,7 +22,8 @@ def run_backend():
                 port=config['http'].getint('port'))
     else:
         listen = f"{config['http']['host']}:{config['http'].getint('port')}"
-        waitress.serve(app, listen=listen)
+        # more than the 4 default threads: the album covers are loaded in parallel
+        waitress.serve(app, listen=listen, threads=8)
 
 
 def main():
