@@ -1,3 +1,4 @@
+import os
 import sys
 import re
 import json
@@ -237,8 +238,11 @@ def download_song(song: dict, output_file: str) -> None:
     try:
         with session.get(url, stream=True) as response:
             response.raise_for_status()
-            with open(output_file, "w+b") as fo:
+            # an interrupted download must not look like a finished one (existing files are skipped)
+            partial_file = output_file + ".part"
+            with open(partial_file, "w+b") as fo:
                 decryptfile(response, key, fo)
+            os.replace(partial_file, output_file)
         write_song_metadata(output_file, song, is_flac)
     except MutagenError as e:
         print(f"Warning: Could not write metadata to file: {e}")
@@ -465,6 +469,43 @@ def parse_deezer_playlist(playlist_id):
     print("Playlist '{}' has {} songs".format(playlist_name, number_songs))
     print("Got {} songs from API".format(json_data['SONGS']['count']))
     return playlist_name, json_data['SONGS']['data']
+
+
+def get_account_library() -> tuple[list[tuple[str, str]], list[str]]:
+    # returns everything saved in the account the arl cookie belongs to
+    # return (playlists, album_ids)
+    #   playlists: list of (playlist_id, playlist_name). The first one contains the favorite songs
+    #   album_ids: ids of the saved albums
+    def call_api(method, token="", data=None):
+        url = f"https://www.deezer.com/ajax/gw-light.php?method={method}&input=3&api_version=1.0&api_token={token}"
+        try:
+            resp = session.post(url, json=data)
+            resp.raise_for_status()
+            resp_json = resp.json()
+        except requests.exceptions.RequestException as e:
+            raise DeezerApiException(f"ERROR: deezer api call {method} failed: {e}") from e
+        if resp_json['error']:
+            raise DeezerApiException(f"ERROR: deezer api said {resp_json['error']}")
+        return resp_json['results']
+
+    user_data = call_api("deezer.getUserData")
+    user = user_data['USER']
+    if not user['USER_ID']:
+        raise Deezer403Exception("ERROR: we are not logged in on deezer.com. Please update the cookie")
+
+    def get_tab(tab):
+        data = {'user_id': user['USER_ID'], 'tab': tab, 'nb': -1}
+        return call_api("deezer.pageProfile", user_data['checkForm'], data)['TAB'][tab]['data']
+
+    playlists = []
+    favorites_id = str(user.get('LOVEDTRACKS_ID') or "0")
+    if favorites_id != "0":
+        playlists.append((favorites_id, "Favorites"))
+    for playlist in get_tab("playlists"):
+        if str(playlist['PLAYLIST_ID']) != favorites_id:
+            playlists.append((str(playlist['PLAYLIST_ID']), playlist['TITLE']))
+    album_ids = [str(album['ALB_ID']) for album in get_tab("albums")]
+    return playlists, album_ids
 
 
 def get_deezer_favorites(user_id: str) -> Optional[Sequence[int]]:

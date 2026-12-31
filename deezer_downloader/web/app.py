@@ -248,6 +248,24 @@ def deezer_playlist_download():
     return jsonify({"task_id": id(task), })
 
 
+@app.route('/account/deezer', methods=['POST'])
+@validate_schema(optional=("whole_albums",))
+def deezer_account_download():
+    """
+    downloads everything saved in the account of the arl cookie: favorite songs, playlists and albums
+    para:
+        whole_albums: True|False (optional, default: True. False: only download the songs of the playlists/favorites)
+    """
+    user_input = request.get_json(force=True)
+    # two of these tasks would write the same files
+    for task in list(sched.all_tasks):
+        if task.fn_name == "download_deezer_account" and task.state in ("waiting", "active"):
+            return jsonify({"task_id": id(task), "already_running": True})
+    task = sched.enqueue_task("Downloading Deezer account", "download_deezer_account",
+                              whole_albums=user_input.get('whole_albums', True))
+    return jsonify({"task_id": id(task), "already_running": False})
+
+
 @app.route('/playlist/spotify', methods=['POST'])
 @validate_schema("playlist_name", "playlist_url", "add_to_playlist", "create_zip")
 def spotify_playlist_download():

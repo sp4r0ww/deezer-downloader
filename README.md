@@ -8,6 +8,7 @@
 - download songs, albums, public playlists from Deezer.com (account is required, free plan is enough)
 - ~~download Spotify playlists (by parsing the Spotify website and download the songs from Deezer)~~ ([currently broken](https://github.com/kmille/deezer-downloader/issues/174#issuecomment-3895518439))
 - download the whole album of every song in a Deezer playlist (default, can be turned off)
+- download everything from your Deezer account (favorite songs, playlists, saved albums)
 - download as zip file (including m3u8 playlist file)
 - quality: flac or 320 kbit/s mp3 with premium subscription or 128 kbit/s MP3s with free subscription
 - ID3-Tags and embedded album cover
@@ -120,6 +121,12 @@ worker 0 is done with task: {'track_id': 8086130, 'add_to_playlist': False} (sta
 This fork downloads the complete album of every song in a Deezer playlist. Each album is downloaded once to the `albums` directory, files that already exist are skipped. The `playlists` directory gets a m3u8 file with just the songs of the playlist, in the order of the playlist. "Download & Play" queues only these songs in mpd.
 
 To download only the songs of the playlist, untick "Download the whole album of every song" (or send `"whole_albums": false` to `/playlist/deezer`).
+
+### Download all from your account
+
+"Download all" on the Deezer tab (or a POST of `{}` to `/account/deezer`) downloads the favorite songs, all playlists and all saved albums of the account the `arl` cookie belongs to. Songs of favorite artists are not included. By default the whole album of every song is downloaded, send `"whole_albums": false` for only the songs. You get a m3u8 file for each playlist and one for the favorites.
+
+This can be a lot of data, so set `base` in the config to a disk with enough space (the default is in `/tmp`). The download stops if less than 2 GB are left. Start it again to continue, existing files are skipped.
 
 ## Specific use cases
 

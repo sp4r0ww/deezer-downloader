@@ -76,6 +76,17 @@ $(document).ready(function() {
     }
     
 
+    function deezer_account_download() {
+        $.post(deezer_downloader_api_root + '/account/deezer',
+            JSON.stringify({ whole_albums: $('#deezer-account-whole-albums').prop('checked')}),
+            function(data) {
+                console.log(data);
+                const text = data.already_running ? "Already running, see the queue" : "As you wish. This can take hours, see the queue";
+                $.jGrowl(text, { life: 4000 });
+            });
+    }
+
+
     function deezer_favorites_download(add_to_playlist, create_zip) {
         $.post(deezer_downloader_api_root + '/favorites/deezer',
             JSON.stringify({ user_id: $('#deezer-favorites-userid').val(),
@@ -266,6 +277,10 @@ $(document).ready(function() {
     // END SPOTIFY
 
     
+    $("#deezer_account_download").click(function() {
+        deezer_account_download();
+    });
+
     // BEGIN DEEZER PLAYLIST
     $("#deezer_playlist_download_play").click(function() {
         deezer_playlist_download(true, false);

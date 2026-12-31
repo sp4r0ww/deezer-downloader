@@ -3,17 +3,21 @@ import os.path
 from os.path import basename
 import mpd
 import platform
+import shutil
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from deezer_downloader.configuration import config
 from deezer_downloader.youtubedl import youtubedl_download
 from deezer_downloader.spotify import get_songs_from_spotify_website
-from deezer_downloader.deezer import TYPE_TRACK, TYPE_ALBUM, TYPE_PLAYLIST, get_song_infos_from_deezer_website, download_song, parse_deezer_playlist, deezer_search, get_deezer_favorites
+from deezer_downloader.deezer import TYPE_TRACK, TYPE_ALBUM, TYPE_PLAYLIST, get_song_infos_from_deezer_website, download_song, parse_deezer_playlist, deezer_search, get_deezer_favorites, get_account_library
 from deezer_downloader.deezer import Deezer403Exception, Deezer404Exception, DeezerApiException
 from deezer_downloader.deezer import get_file_extension
 
 from deezer_downloader.threadpool_queue import ThreadpoolScheduler, report_progress
 sched = ThreadpoolScheduler()
+
+# downloading an account stops if there is less space left
+MIN_FREE_SPACE = 2 * 1000 ** 3
 
 
 def check_download_dirs_exist():
@@ -177,18 +181,39 @@ def download_deezer_album_and_queue_and_zip(album_id, add_to_playlist, create_zi
     return make_song_paths_relative_to_mpd_root(songs_absolute_location)
 
 
-def download_albums_of_songs(songs):
+def check_free_space():
+    free = shutil.disk_usage(config["download_dirs"]["base"]).free
+    if free < MIN_FREE_SPACE:
+        raise OSError("Stopped, only {:.1f} GB left in {}. Free some space and start again, existing files are skipped".format(
+            free / 1000 ** 3, config["download_dirs"]["base"]))
+
+
+def download_albums_of_songs(songs, album_ids=(), before_album=lambda: None):
     # songs: list of song dicts (e.g. the songs of a playlist)
+    # album_ids: additional albums to download
+    # before_album: called before each album, can raise an exception to stop
     # downloads the complete album of every song to the albums directory. Each album is only downloaded once
     # return (requested_files, all_files)
     #   requested_files: files of the songs passed to this function (same order)
     #   all_files: files of all downloaded albums
+    file_of_song, all_files = download_albums(songs, album_ids, before_album)
+    return get_files_of_songs(songs, file_of_song), all_files
+
+
+def get_files_of_songs(songs, file_of_song):
+    return [file_of_song[str(song["SNG_ID"])] for song in songs if str(song["SNG_ID"]) in file_of_song]
+
+
+def download_albums(songs, album_ids, before_album):
+    # return (file_of_song, all_files), file_of_song: {song id: file}
     albums = {}
     for song in songs:
         album_id = str(song.get("ALB_ID") or "0")
         # songs without an album (e.g. uploaded by a user) are handled one by one
         key = album_id if album_id != "0" else "song-{}".format(song["SNG_ID"])
         albums.setdefault(key, (album_id, []))[1].append(song)
+    for album_id in album_ids:
+        albums.setdefault(album_id, (album_id, []))
     print("Downloading {} albums for {} songs".format(len(albums), len(songs)))
 
     file_of_song = {}
@@ -202,6 +227,7 @@ def download_albums_of_songs(songs):
 
     for i, (album_id, requested_songs) in enumerate(albums.values()):
         report_progress(i, len(albums))
+        before_album()
         album_songs = []
         if album_id != "0":
             try:
@@ -224,8 +250,7 @@ def download_albums_of_songs(songs):
             except Exception as e:
                 print(f"Warning: {e}. Continuing with playlist...")
 
-    requested_files = [file_of_song[str(song["SNG_ID"])] for song in songs if str(song["SNG_ID"]) in file_of_song]
-    return requested_files, all_files
+    return file_of_song, all_files
 
 
 def create_album_playlist_file(playlist_name, songs_absolute_location):
@@ -286,6 +311,67 @@ def download_deezer_playlist_and_queue_and_zip(playlist_id, add_to_playlist, cre
     if create_zip:
         return [create_zip_file(songs_with_m3u8_file)]
     return make_song_paths_relative_to_mpd_root(songs_absolute_location)
+
+
+def get_unique_playlist_name(name, playlist_id, used_names):
+    # two playlists of an account can have the same name
+    name = clean_filename(name).strip(" .")
+    if not name or name.lower() in used_names:
+        name = f"{name} ({playlist_id})".strip()
+    used_names.add(name.lower())
+    return name
+
+
+@sched.register_command()
+def download_deezer_account(whole_albums=True):
+    # downloads favorite songs, all playlists and all saved albums of the logged in account
+    playlists_of_account, album_ids = get_account_library()
+    playlists = []
+    used_names = set()
+    failed = []
+    for playlist_id, name in playlists_of_account:
+        try:
+            __, songs = parse_deezer_playlist(playlist_id)
+        except Exception as e:
+            print(f"Warning: Could not get playlist '{name}': {e}. Continuing with account...")
+            failed.append(name)
+            continue
+        if songs:
+            playlists.append((get_unique_playlist_name(name, playlist_id, used_names), songs))
+    print("Account has {} playlists (including favorites) and {} saved albums".format(len(playlists_of_account), len(album_ids)))
+
+    playlist_files = []
+    if whole_albums:
+        all_songs = [song for __, songs in playlists for song in songs]
+        file_of_song, all_files = download_albums(all_songs, album_ids, check_free_space)
+        for name, songs in playlists:
+            files = get_files_of_songs(songs, file_of_song)
+            if files:
+                playlist_files.append(create_album_playlist_file(name, files))
+    else:
+        __, all_files = download_albums([], album_ids, check_free_space)
+        number_songs = sum(len(songs) for __, songs in playlists)
+        done = 0
+        for name, songs in playlists:
+            files = []
+            for song in songs:
+                report_progress(done, number_songs)
+                done += 1
+                check_free_space()
+                try:
+                    files.append(download_song_and_get_absolute_filename(TYPE_PLAYLIST, song, name))
+                except Exception as e:
+                    print(f"Warning: {e}. Continuing with playlist...")
+            if files:
+                all_files += files
+                playlist_files.append(create_m3u8_file(list(files))[-1])
+
+    if (playlists or album_ids) and not all_files:
+        raise DeezerApiException("Could not download any song of the account")
+    update_mpd_db(all_files, False)
+    if failed:
+        raise DeezerApiException("Everything else is done, but these playlists could not be loaded: {}".format(", ".join(failed)))
+    return make_song_paths_relative_to_mpd_root(all_files + playlist_files)
 
 
 @sched.register_command()

@@ -9,3 +9,4 @@ dist
 *.sh
 .venv
 *.ini
+*.egg-info
