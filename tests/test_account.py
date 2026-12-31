@@ -8,9 +8,12 @@ from deezer_downloader import deezer
 from deezer_downloader.deezer import Deezer403Exception, DeezerApiException
 
 
+SAVED_ALBUM = {"ALB_ID": "20", "ALB_TITLE": "Album 20", "ART_NAME": "Album Artist", "ALB_PICTURE": "c" * 32}
+
+
 @pytest.fixture
 def account(backend, monkeypatch):  # noqa: F811
-    backend.library = ([("1", "Favorites"), ("2", "Mix"), ("3", "mix"), ("4", "Empty")], ["20"])
+    backend.library = ([("1", "Favorites"), ("2", "Mix"), ("3", "mix"), ("4", "Empty")], [SAVED_ALBUM])
     backend.playlists = {
         "1": [song(3, "10", 3), song(9, "404")],
         "2": [song(1, "10", 1)],
@@ -87,14 +90,14 @@ class FakeSession:
         else:
             assert "api_token=token" in url and json["user_id"] == self.user_id
             data = {"playlists": [{"PLAYLIST_ID": "1", "TITLE": "Loved"}, {"PLAYLIST_ID": 2, "TITLE": "Mix"}],
-                    "albums": [{"ALB_ID": "20"}]}[json["tab"]]
+                    "albums": [SAVED_ALBUM]}[json["tab"]]
             results = {"TAB": {json["tab"]: {"data": data}}}
         return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"error": [], "results": results})
 
 
 def test_get_account_library(monkeypatch):
     monkeypatch.setattr(deezer, "session", FakeSession(5))
-    assert deezer.get_account_library() == ([("1", "Favorites"), ("2", "Mix")], ["20"])
+    assert deezer.get_account_library() == ([("1", "Favorites"), ("2", "Mix")], [SAVED_ALBUM])
 
 
 def test_get_account_library_not_logged_in(monkeypatch):
@@ -177,7 +180,91 @@ def test_api_starts_account_only_once(monkeypatch):
     client = web.app.test_client()
     assert client.post("/account/deezer", json={}).json["already_running"] is False
     assert client.post("/account/deezer", json={"whole_albums": False}).json["already_running"] is True
-    assert [t.kwargs for t in tasks] == [{"whole_albums": True}]
+    assert [t.kwargs for t in tasks] == [{"whole_albums": True, "excluded_albums": []}]
     tasks[0].state = "failed"
     assert client.post("/account/deezer", json={"whole_albums": False}).json["already_running"] is False
     assert client.post("/account/deezer", json={"whole_albums": 1}).status_code == 400
+
+
+@pytest.mark.parametrize("whole_albums, fetched", [(True, ["404"]), (False, [])])
+def test_account_without_excluded_albums(account, whole_albums, fetched):
+    result = music_backend.download_deezer_account(whole_albums=whole_albums, excluded_albums=["10", "20"])
+    assert account.fetched_albums == fetched
+    assert account.downloaded == ["9"]
+    assert read_playlists(account) == {"Favorites": ["9"]}
+    assert result == ["playlists/Favorites/00 Favorites.m3u8"]
+
+
+def test_everything_excluded(account):
+    assert music_backend.download_deezer_account(excluded_albums=["10", "20", "404"]) == []
+
+
+def test_load_albums(account, monkeypatch):
+    monkeypatch.setattr(deezer, "sound_format", "FLAC")
+    account.playlists["1"] = [{**song(3, "10"), "FILESIZE_FLAC": "100"}, song(5, "20", artist="Guest"), song(-1, "0")]
+    account.playlists["2"] = [{**song(3, "10"), "FILESIZE_FLAC": "100"}, {**song(1, "10"), "FILESIZE_FLAC": "50"}]
+    music_backend.load_deezer_account_albums()
+    first, second = music_backend.account_albums
+    assert first == {"id": "10", "title": "Album 10", "artist": "Artist", "cover": "", "saved": False,
+                     "songs": ["Song 3", "Song 1", "Song 2"], "playlists": ["Favorites", "Mix", "mix"], "size": 150}
+    assert (second["id"], second["artist"], second["saved"], second["songs"]) == ("20", "Album Artist", True, ["Song 5"])
+    assert account.downloaded == [] and account.fetched_albums == []
+
+
+def test_load_albums_with_broken_playlist(account):
+    del account.playlists["2"]
+    with pytest.raises(DeezerApiException, match="Mix"):
+        music_backend.load_deezer_account_albums()
+    assert {album["id"] for album in music_backend.account_albums} == {"10", "404", "20"}
+
+
+@pytest.fixture
+def web(monkeypatch):
+    monkeypatch.setattr("deezer_downloader.deezer.init_deezer_session", lambda *args: None)
+    from deezer_downloader.web import app
+    monkeypatch.setattr(app.sched, "all_tasks", [])
+    return app
+
+
+def test_api_albums(web, monkeypatch, tmp_path):
+    client = web.app.test_client()
+    assert client.get("/account/deezer/albums").json == {"state": "none"}
+    task = SimpleNamespace(fn_name="load_deezer_account_albums", state="active", progress=1, progress_maximum=3, exception=None)
+    web.sched.all_tasks.append(task)
+    assert client.get("/account/deezer/albums").json == {"state": "loading", "progress": [1, 3]}
+    client.post("/account/deezer/albums", json={})
+    assert len(web.sched.all_tasks) == 1
+    task.state, task.exception = "failed", Exception("<oh no>")
+    monkeypatch.setattr(web, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(music_backend, "account_albums", [{"id": "10"}])
+    result = client.get("/account/deezer/albums").json
+    assert (result["state"], result["error"], result["albums"]) == ("done", "<oh no>", [{"id": "10"}])
+    assert result["free_gb"] > 0
+
+
+@pytest.mark.parametrize("value", ["10", [10], ["1; x"], {"10": 1}])
+def test_api_invalid_excluded_albums(web, value):
+    assert web.app.test_client().post("/account/deezer", json={"excluded_albums": value}).status_code == 400
+
+
+def test_queue_shortens_arguments(web):
+    task = SimpleNamespace(fn_name="x", description="x", kwargs={"excluded_albums": ["123456"] * 3000}, state="waiting",
+                           result=None, exception=None, progress=0, progress_maximum=0)
+    web.sched.all_tasks.append(task)
+    assert len(web.app.test_client().get("/queue").data) < 3000
+
+
+def test_cover(web, monkeypatch):
+    client = web.app.test_client()
+    asked = []
+    monkeypatch.setattr(deezer, "get_cover_thumbnail", lambda picture_id: asked.append(picture_id) or b"jpg")
+    response = client.get("/cover/" + "a" * 32)
+    assert (response.data, response.mimetype) == (b"jpg", "image/jpeg")
+    assert client.get("/cover/evil").status_code == 404
+    assert client.get("/cover/..%2F" + "a" * 32).status_code == 404
+    assert asked == ["a" * 32]
+
+    def blocked(picture_id):
+        raise deezer.requests.exceptions.HTTPError("403")
+    monkeypatch.setattr(deezer, "get_cover_thumbnail", blocked)
+    assert client.get("/cover/" + "a" * 32).status_code == 404

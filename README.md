@@ -126,6 +126,8 @@ To download only the songs of the playlist, untick "Download the whole album of 
 
 "Download all" on the Deezer tab (or a POST of `{}` to `/account/deezer`) downloads the favorite songs, all playlists and all saved albums of the account the `arl` cookie belongs to. Songs of favorite artists are not included. By default the whole album of every song is downloaded, send `"whole_albums": false` for only the songs. You get a m3u8 file for each playlist and one for the favorites.
 
+Click "Choose albums" to see the covers of all albums that would be downloaded and turn off the ones you don't want. The songs of these albums are skipped too. Your choice is saved in the browser and also used if you start the download again. With the api, send the ids as `"excluded_albums": ["123"]`.
+
 This can be a lot of data, so set `base` in the config to a disk with enough space (the default is in `/tmp`). The download stops if less than 2 GB are left. Start it again to continue, existing files are skipped.
 
 ## Specific use cases

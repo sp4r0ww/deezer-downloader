@@ -12,6 +12,7 @@ from deezer_downloader.spotify import get_songs_from_spotify_website
 from deezer_downloader.deezer import TYPE_TRACK, TYPE_ALBUM, TYPE_PLAYLIST, get_song_infos_from_deezer_website, download_song, parse_deezer_playlist, deezer_search, get_deezer_favorites, get_account_library
 from deezer_downloader.deezer import Deezer403Exception, Deezer404Exception, DeezerApiException
 from deezer_downloader.deezer import get_file_extension
+from deezer_downloader import deezer
 
 from deezer_downloader.threadpool_queue import ThreadpoolScheduler, report_progress
 sched = ThreadpoolScheduler()
@@ -322,10 +323,65 @@ def get_unique_playlist_name(name, playlist_id, used_names):
     return name
 
 
+# albums of the account, filled by load_deezer_account_albums
+account_albums = []
+
+
 @sched.register_command()
-def download_deezer_account(whole_albums=True):
+def load_deezer_account_albums():
+    # collects the albums download_deezer_account would download, without downloading anything
+    global account_albums
+    playlists, saved_albums = get_account_library()
+    size_key = "FILESIZE_{}".format(deezer.sound_format)
+    albums = {}
+
+    def add_album(item):
+        return albums.setdefault(str(item["ALB_ID"]), {
+            "id": str(item["ALB_ID"]),
+            "title": item.get("ALB_TITLE") or "",
+            "artist": item.get("ART_NAME") or "",
+            "cover": item.get("ALB_PICTURE") or "",
+            "saved": False,
+            "songs": {},
+            "playlists": [],
+            "size": 0
+        })
+
+    failed = []
+    for i, (playlist_id, name) in enumerate(playlists):
+        report_progress(i, len(playlists))
+        try:
+            __, songs = parse_deezer_playlist(playlist_id)
+        except Exception as e:
+            print(f"Warning: Could not get playlist '{name}': {e}")
+            failed.append(name)
+            continue
+        for song in songs:
+            if str(song.get("ALB_ID") or "0") == "0":
+                continue
+            album = add_album(song)
+            if song["SNG_ID"] not in album["songs"]:
+                album["songs"][song["SNG_ID"]] = song["SNG_TITLE"]
+                album["size"] += int(song.get(size_key) or 0)
+            if name not in album["playlists"]:
+                album["playlists"].append(name)
+    for saved_album in saved_albums:
+        album = add_album(saved_album)
+        album["saved"] = True
+        # songs of a playlist only know the artist of the song
+        album["artist"] = saved_album.get("ART_NAME") or album["artist"]
+    account_albums = [{**album, "songs": list(album["songs"].values())} for album in albums.values()]
+    if failed:
+        raise DeezerApiException("These playlists could not be loaded: {}".format(", ".join(failed)))
+
+
+@sched.register_command()
+def download_deezer_account(whole_albums=True, excluded_albums=()):
     # downloads favorite songs, all playlists and all saved albums of the logged in account
-    playlists_of_account, album_ids = get_account_library()
+    # excluded_albums: ids of albums to skip, including the songs of these albums
+    excluded_albums = set(excluded_albums)
+    playlists_of_account, saved_albums = get_account_library()
+    album_ids = [str(album["ALB_ID"]) for album in saved_albums if str(album["ALB_ID"]) not in excluded_albums]
     playlists = []
     used_names = set()
     failed = []
@@ -336,9 +392,14 @@ def download_deezer_account(whole_albums=True):
             print(f"Warning: Could not get playlist '{name}': {e}. Continuing with account...")
             failed.append(name)
             continue
+        if not songs:
+            continue
+        name = get_unique_playlist_name(name, playlist_id, used_names)
+        songs = [song for song in songs if str(song.get("ALB_ID")) not in excluded_albums]
         if songs:
-            playlists.append((get_unique_playlist_name(name, playlist_id, used_names), songs))
-    print("Account has {} playlists (including favorites) and {} saved albums".format(len(playlists_of_account), len(album_ids)))
+            playlists.append((name, songs))
+    print("Account has {} playlists (including favorites) and {} saved albums. {} albums are turned off".format(
+        len(playlists_of_account), len(saved_albums), len(excluded_albums)))
 
     playlist_files = []
     if whole_albums:
@@ -371,7 +432,8 @@ def download_deezer_account(whole_albums=True):
     update_mpd_db(all_files, False)
     if failed:
         raise DeezerApiException("Everything else is done, but these playlists could not be loaded: {}".format(", ".join(failed)))
-    return make_song_paths_relative_to_mpd_root(all_files + playlist_files)
+    # not all files: there can be thousands and /queue returns the result
+    return make_song_paths_relative_to_mpd_root(playlist_files)
 
 
 @sched.register_command()

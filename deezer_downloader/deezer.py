@@ -476,11 +476,19 @@ def parse_deezer_playlist(playlist_id):
     return playlist_name, json_data['SONGS']['data']
 
 
-def get_account_library() -> tuple[list[tuple[str, str]], list[str]]:
+def get_cover_thumbnail(picture_id: str) -> bytes:
+    url = f"https://cdn-images.dzcdn.net/images/cover/{picture_id}/250x250-000000-80-0-0.jpg"
+    # no session: the image server does not need the arl cookie
+    resp = requests.get(url, headers={"User-Agent": USER_AGENT}, proxies=session.proxies, timeout=10)
+    resp.raise_for_status()
+    return resp.content
+
+
+def get_account_library() -> tuple[list[tuple[str, str]], list[dict]]:
     # returns everything saved in the account the arl cookie belongs to
-    # return (playlists, album_ids)
+    # return (playlists, albums)
     #   playlists: list of (playlist_id, playlist_name). The first one contains the favorite songs
-    #   album_ids: ids of the saved albums
+    #   albums: list of saved albums (dict with ALB_ID, ALB_TITLE, ART_NAME, ALB_PICTURE)
     def call_api(method, token="", data=None):
         url = f"https://www.deezer.com/ajax/gw-light.php?method={method}&input=3&api_version=1.0&api_token={token}"
         try:
@@ -509,8 +517,7 @@ def get_account_library() -> tuple[list[tuple[str, str]], list[str]]:
     for playlist in get_tab("playlists"):
         if str(playlist['PLAYLIST_ID']) != favorites_id:
             playlists.append((str(playlist['PLAYLIST_ID']), playlist['TITLE']))
-    album_ids = [str(album['ALB_ID']) for album in get_tab("albums")]
-    return playlists, album_ids
+    return playlists, get_tab("albums")
 
 
 def get_deezer_favorites(user_id: str) -> Optional[Sequence[int]]:

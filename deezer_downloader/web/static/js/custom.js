@@ -78,7 +78,8 @@ $(document).ready(function() {
 
     function deezer_account_download() {
         $.post(deezer_downloader_api_root + '/account/deezer',
-            JSON.stringify({ whole_albums: $('#deezer-account-whole-albums').prop('checked')}),
+            JSON.stringify({ whole_albums: $('#deezer-account-whole-albums').prop('checked'),
+                             excluded_albums: album_picker.disabled_albums()}),
             function(data) {
                 console.log(data);
                 const text = data.already_running ? "Already running, see the queue" : "As you wish. This can take hours, see the queue";

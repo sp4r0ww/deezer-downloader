@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 import os
+import re
+import shutil
 from pathlib import Path
 from subprocess import Popen, PIPE
 from functools import wraps
 import atexit
-from flask import Flask, render_template, request, jsonify, send_from_directory, abort
+from flask import Flask, render_template, request, jsonify, send_from_directory, abort, Response
 from markupsafe import escape
 import warnings
 import giphypop
+import requests
 
 from deezer_downloader.configuration import config
+from deezer_downloader import deezer
+from deezer_downloader.web import music_backend
 from deezer_downloader.web.music_backend import sched
 from deezer_downloader.deezer import deezer_search, init_deezer_session
 
@@ -17,6 +22,8 @@ app = Flask(__name__)
 
 warnings.filterwarnings("ignore", message="You are using the giphy public api key")
 giphy = giphypop.Giphy()
+# average size of a whole album in GB, only used for a rough estimate
+ALBUM_SIZE_GB = {"FLAC": 0.133, "MP3_320": 0.048, "MP3_128": 0.019}
 BASE_DIR = Path(config["download_dirs"]["base"]).resolve()
 
 
@@ -33,13 +40,24 @@ def init():
 init()
 
 
+def shorten(value, length=300):
+    text = str(value)
+    return text if len(text) <= length else text[:length] + "..."
+
+
+def find_unfinished_task(command):
+    for task in list(sched.all_tasks):
+        if task.fn_name == command and task.state in ("waiting", "active"):
+            return task
+
+
 # user input validation
 def validate_schema(*parameters_to_check, optional=()):
     def decorator(f):
         @wraps(f)
         def wrapper(*args, **kw):
             j = request.get_json(force=True)
-            print("User request: {} with {}".format(request.path, j))
+            print("User request: {} with {}".format(request.path, shorten(j)))
             # check if all parameters are supplied by the user
             if set(j.keys()) - set(optional) != set(parameters_to_check):
                 return jsonify({"error": 'parameters missing, required fields: {}'.format(parameters_to_check)}), 400
@@ -58,6 +76,10 @@ def validate_schema(*parameters_to_check, optional=()):
             if "whole_albums" in j.keys():
                 if type(j['whole_albums']) is not bool:
                     return jsonify({"error": "whole_albums must be a boolean"}), 400
+            if "excluded_albums" in j.keys():
+                albums = j['excluded_albums']
+                if type(albums) is not list or not all(type(a) is str and a.isdecimal() for a in albums):
+                    return jsonify({"error": "excluded_albums must be a list of album ids (strings)"}), 400
             if "query" in j.keys():
                 if type(j['query']) is not str:
                     return jsonify({"error": "query is not a string"}), 400
@@ -155,7 +177,7 @@ def show_queue():
         {'id': id(task),
          'description': escape(task.description),
          #'command': task.fn_name,
-         'args': escape(task.kwargs),
+         'args': escape(shorten(task.kwargs)),
          'state': escape(task.state),
          'result': escape(task.result),
          'exception': escape(str(task.exception)),
@@ -249,21 +271,70 @@ def deezer_playlist_download():
 
 
 @app.route('/account/deezer', methods=['POST'])
-@validate_schema(optional=("whole_albums",))
+@validate_schema(optional=("whole_albums", "excluded_albums"))
 def deezer_account_download():
     """
     downloads everything saved in the account of the arl cookie: favorite songs, playlists and albums
     para:
         whole_albums: True|False (optional, default: True. False: only download the songs of the playlists/favorites)
+        excluded_albums: list of album ids (optional). These albums and their songs are not downloaded
     """
     user_input = request.get_json(force=True)
     # two of these tasks would write the same files
-    for task in list(sched.all_tasks):
-        if task.fn_name == "download_deezer_account" and task.state in ("waiting", "active"):
-            return jsonify({"task_id": id(task), "already_running": True})
+    task = find_unfinished_task("download_deezer_account")
+    if task:
+        return jsonify({"task_id": id(task), "already_running": True})
     task = sched.enqueue_task("Downloading Deezer account", "download_deezer_account",
-                              whole_albums=user_input.get('whole_albums', True))
+                              whole_albums=user_input.get('whole_albums', True),
+                              excluded_albums=user_input.get('excluded_albums', []))
     return jsonify({"task_id": id(task), "already_running": False})
+
+
+@app.route('/account/deezer/albums', methods=['POST'])
+@validate_schema()
+def load_account_albums():
+    """
+    starts to load the albums /account/deezer would download. GET returns them
+    """
+    task = find_unfinished_task("load_deezer_account_albums")
+    if not task:
+        task = sched.enqueue_task("Loading albums of Deezer account", "load_deezer_account_albums")
+    return jsonify({"task_id": id(task), })
+
+
+@app.route('/account/deezer/albums', methods=['GET'])
+def show_account_albums():
+    """
+    return:
+        json: { state, progress, error, [ albums ], free_gb, album_gb }
+        state: none|loading|done. If there is an error, the albums that could be loaded are returned
+    """
+    tasks = [task for task in list(sched.all_tasks) if task.fn_name == "load_deezer_account_albums"]
+    if not tasks:
+        return jsonify({"state": "none"})
+    task = tasks[-1]
+    if task.state in ("waiting", "active"):
+        return jsonify({"state": "loading", "progress": [task.progress, task.progress_maximum]})
+    return jsonify({
+        "state": "done",
+        "error": str(task.exception) if task.exception else None,
+        "albums": music_backend.account_albums,
+        "free_gb": shutil.disk_usage(BASE_DIR).free / 1000 ** 3,
+        "album_gb": ALBUM_SIZE_GB.get(deezer.sound_format, 0.048),
+        "format": deezer.sound_format
+    })
+
+
+@app.route('/cover/<picture_id>', methods=['GET'])
+def show_cover(picture_id):
+    # the image server of Deezer blocks some networks (e.g. VPNs), so the browser gets the covers from here
+    if not re.fullmatch(r"[0-9a-f]{32}", picture_id):
+        abort(404)
+    try:
+        cover = deezer.get_cover_thumbnail(picture_id)
+    except requests.exceptions.RequestException:
+        abort(404)
+    return Response(cover, mimetype="image/jpeg", headers={"Cache-Control": "public, max-age=2592000"})
 
 
 @app.route('/playlist/spotify', methods=['POST'])
