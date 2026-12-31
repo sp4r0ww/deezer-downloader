@@ -79,6 +79,7 @@ $(document).ready(function() {
     function deezer_account_download() {
         $.post(deezer_downloader_api_root + '/account/deezer',
             JSON.stringify({ whole_albums: $('#deezer-account-whole-albums').prop('checked'),
+                             formats: album_picker.formats(),
                              excluded_albums: album_picker.disabled_albums()}),
             function(data) {
                 console.log(data);

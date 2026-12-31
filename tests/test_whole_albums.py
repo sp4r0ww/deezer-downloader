@@ -44,7 +44,7 @@ def backend(tmp_path, monkeypatch):
         mpd = []
 
     b = Backend()
-    b.fetched_albums, b.downloaded, b.mpd = [], [], []
+    b.fetched_albums, b.downloaded, b.mpd, b.formats = [], [], [], []
 
     def get_infos(search_type, album_id):
         b.fetched_albums.append(album_id)
@@ -52,10 +52,11 @@ def backend(tmp_path, monkeypatch):
             raise Deezer404Exception("404")
         return [{**s, "ALB_ART_NAME": "Artist"} for s in ALBUMS[album_id]]
 
-    def download_song(s, output_file):
-        if s["SNG_ID"] in b.broken_songs:
+    def download_song(s, output_file, song_format=None):
+        if s["SNG_ID"] in b.broken_songs or (s["SNG_ID"], song_format) in b.broken_songs:
             raise DeezerApiException("not available")
         b.downloaded.append(s["SNG_ID"])
+        b.formats.append(song_format)
         Path(output_file).write_text(s["SNG_ID"])
 
     monkeypatch.setattr(music_backend, "parse_deezer_playlist", lambda _: ("My: Mix", b.playlist))

@@ -192,6 +192,17 @@
            <input type="checkbox" class="form-check-input" id="deezer-account-whole-albums" checked />
            <label class="form-check-label" for="deezer-account-whole-albums">Download the whole album of every song</label>
        </div>
+       <div class="form-inline mt-2">
+           <label class="mr-2" for="deezer-account-format">Format</label>
+           <select class="form-control form-control-sm" id="deezer-account-format" autocomplete="off">
+             {% for format in song_formats %}
+             <option value="{{ format }}" {% if format == default_format %}selected{% endif %}>{{ format.replace("_", " ") }}</option>
+             {% endfor %}
+             {% if song_formats | length > 1 %}
+             <option value="{{ song_formats | join(",") }}">{{ song_formats | join(" + ") | replace("_", " ") }}</option>
+             {% endif %}
+           </select>
+       </div>
        <br>
        <button type="button" class="btn btn-info" id="deezer_account_download">Download all</button>
        <button type="button" class="btn btn-outline-info" id="album-picker-load">Choose albums</button>

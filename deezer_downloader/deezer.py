@@ -30,6 +30,7 @@ TYPE_ARTIST_TOP = "artist_top" # used for listing top tracks of an artist
 
 session = None
 license_token = {}
+web_sound_quality = {"lossless": False}
 sound_format = ""
 USER_AGENT = "Mozilla/5.0 (X11; Linux i686; rv:135.0) Gecko/20100101 Firefox/135.0"
 
@@ -62,8 +63,13 @@ def set_song_quality(quality_config: str, web_sound_quality: dict):
         sound_format = "MP3_128"
 
 
-def get_file_extension() -> str:
-    return "flac" if sound_format == "FLAC" else "mp3"
+def get_file_extension(song_format: Optional[str] = None) -> str:
+    return "flac" if (song_format or sound_format) == "FLAC" else "mp3"
+
+
+def get_available_formats() -> list[str]:
+    # formats the account can download, the configured one is sound_format
+    return ["FLAC", "MP3_320"] if web_sound_quality['lossless'] is True else ["MP3_128"]
 
 
 # quality is mp3 or flac
@@ -179,7 +185,7 @@ def downloadpicture(pic_idid):
     return resp.content
 
 
-def get_song_url(track_token: str, quality: int = 3) -> str:
+def get_song_url(track_token: str, song_format: Optional[str] = None) -> str:
     try:
         response = requests.post(
             "https://media.deezer.com/v1/get_url",
@@ -188,7 +194,7 @@ def get_song_url(track_token: str, quality: int = 3) -> str:
                 'media': [{
                     'type': "FULL",
                     "formats": [
-                        {"cipher": "BF_CBC_STRIPE", "format": sound_format}]
+                        {"cipher": "BF_CBC_STRIPE", "format": song_format or sound_format}]
                 }],
                 'track_tokens': [track_token,]
             },
@@ -209,22 +215,23 @@ def get_song_url(track_token: str, quality: int = 3) -> str:
     return url
 
 
-def download_song(song: dict, output_file: str) -> None:
+def download_song(song: dict, output_file: str, song_format: Optional[str] = None) -> None:
     # downloads and decrypts the song from Deezer. Adds ID3 and art cover
     # song: dict with information of the song (grabbed from Deezer.com)
     # output_file: absolute file name of the output file
+    # song_format: FLAC|MP3_320|MP3_128, default is the configured format
     assert type(song) is dict, "song must be a dict"
     assert type(output_file) is str, "output_file must be a str"
 
     try:
-        url = get_song_url(song["TRACK_TOKEN"])
+        url = get_song_url(song["TRACK_TOKEN"], song_format)
     except Exception as e:
         print(f"Could not download song (https://www.deezer.com/us/track/{song['SNG_ID']}). Maybe it's not available anymore or at least not in your country. {e}")
         if "FALLBACK" in song:
             song = song["FALLBACK"]
             print(f"Trying fallback song https://www.deezer.com/us/track/{song['SNG_ID']}")
             try:
-                url = get_song_url(song["TRACK_TOKEN"])
+                url = get_song_url(song["TRACK_TOKEN"], song_format)
             except Exception:
                 pass
             else:
@@ -233,7 +240,7 @@ def download_song(song: dict, output_file: str) -> None:
             raise
 
     key = calcbfkey(song["SNG_ID"])
-    is_flac = get_file_extension() == "flac"
+    is_flac = get_file_extension(song_format) == "flac"
 
     try:
         with session.get(url, stream=True) as response:

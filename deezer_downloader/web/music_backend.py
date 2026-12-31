@@ -82,9 +82,18 @@ def clean_filename(path):
     return ''.join([c for c in path if c not in array_of_special_characters])
 
 
-def download_song_and_get_absolute_filename(search_type, song, playlist_name=None):
+def get_download_dir(name, song_format=None):
+    # name: songs|albums|playlists
+    # the configured format uses the configured directory, another format gets its own directory: <base>/mp3/albums
+    extension = get_file_extension(song_format)
+    if extension == get_file_extension():
+        return config["download_dirs"][name]
+    return os.path.join(config["download_dirs"]["base"], extension, name)
 
-    file_extension = get_file_extension()
+
+def download_song_and_get_absolute_filename(search_type, song, playlist_name=None, song_format=None):
+
+    file_extension = get_file_extension(song_format)
     if search_type == TYPE_ALBUM:
         song_filename = "{:02d} - {} {}.{}".format(int(song['TRACK_NUMBER']),
                                                    song['ART_NAME'],
@@ -97,27 +106,25 @@ def download_song_and_get_absolute_filename(search_type, song, playlist_name=Non
     song_filename = clean_filename(song_filename)
 
     if search_type == TYPE_TRACK:
-        absolute_filename = os.path.join(config["download_dirs"]["songs"], song_filename)
+        absolute_filename = os.path.join(get_download_dir("songs", song_format), song_filename)
     elif search_type == TYPE_ALBUM:
         album_name = "{} - {}".format(song.get('ALB_ART_NAME', song.get('ART_NAME', None)), song['ALB_TITLE'])
         album_name = clean_filename(album_name)
-        album_dir = os.path.join(config["download_dirs"]["albums"], album_name)
-        if not os.path.exists(album_dir):
-            os.mkdir(album_dir)
+        album_dir = os.path.join(get_download_dir("albums", song_format), album_name)
+        os.makedirs(album_dir, exist_ok=True)
         absolute_filename = os.path.join(album_dir, song_filename)
     elif search_type == TYPE_PLAYLIST:
         assert type(playlist_name) is str
         playlist_name = clean_filename(playlist_name)
-        playlist_dir = os.path.join(config["download_dirs"]["playlists"], playlist_name)
-        if not os.path.exists(playlist_dir):
-            os.mkdir(playlist_dir)
+        playlist_dir = os.path.join(get_download_dir("playlists", song_format), playlist_name)
+        os.makedirs(playlist_dir, exist_ok=True)
         absolute_filename = os.path.join(playlist_dir, song_filename)
 
     if os.path.exists(absolute_filename):
         print("Skipping song '{}'. Already exists.".format(absolute_filename))
     else:
         print("Downloading '{}'".format(song_filename))
-        download_song(song, absolute_filename)
+        download_song(song, absolute_filename, song_format)
     return absolute_filename
 
 
@@ -197,16 +204,25 @@ def download_albums_of_songs(songs, album_ids=(), before_album=lambda: None):
     # return (requested_files, all_files)
     #   requested_files: files of the songs passed to this function (same order)
     #   all_files: files of all downloaded albums
-    file_of_song, all_files = download_albums(songs, album_ids, before_album)
-    return get_files_of_songs(songs, file_of_song), all_files
+    files, all_files = download_albums(songs, album_ids, before_album)
+    return get_files_of_songs(songs, files, None), all_files
 
 
-def get_files_of_songs(songs, file_of_song):
-    return [file_of_song[str(song["SNG_ID"])] for song in songs if str(song["SNG_ID"]) in file_of_song]
+def get_files_of_songs(songs, files, song_format):
+    # files: {(song id, format): file}
+    # a song that does not exist in this format is replaced by another format
+    result = []
+    for song in songs:
+        song_id = str(song["SNG_ID"])
+        file = files.get((song_id, song_format)) or next((f for (i, __), f in files.items() if i == song_id), None)
+        if file:
+            result.append(file)
+    return result
 
 
-def download_albums(songs, album_ids, before_album):
-    # return (file_of_song, all_files), file_of_song: {song id: file}
+def download_albums(songs, album_ids, before_album, song_formats=(None,)):
+    # song_formats: every song is downloaded in each of these formats (None: the configured format)
+    # return (files, all_files), files: {(song id, format): file}
     albums = {}
     for song in songs:
         album_id = str(song.get("ALB_ID") or "0")
@@ -217,14 +233,17 @@ def download_albums(songs, album_ids, before_album):
         albums.setdefault(album_id, (album_id, []))
     print("Downloading {} albums for {} songs".format(len(albums), len(songs)))
 
-    file_of_song = {}
-    all_files = []
+    files = {}
 
-    def download(song):
-        absolute_filename = download_song_and_get_absolute_filename(TYPE_ALBUM, song)
-        file_of_song[str(song["SNG_ID"])] = absolute_filename
-        if absolute_filename not in all_files:
-            all_files.append(absolute_filename)
+    def download(song, source):
+        for song_format in song_formats:
+            key = (str(song["SNG_ID"]), song_format)
+            if key in files:
+                continue
+            try:
+                files[key] = download_song_and_get_absolute_filename(TYPE_ALBUM, song, song_format=song_format)
+            except Exception as e:
+                print(f"Warning: {e}. Continuing with {source}...")
 
     for i, (album_id, requested_songs) in enumerate(albums.values()):
         report_progress(i, len(albums))
@@ -236,28 +255,21 @@ def download_albums(songs, album_ids, before_album):
             except Exception as e:
                 print(f"Warning: Could not get album {album_id}: {e}. Only downloading the requested songs...")
         for song in album_songs:
-            try:
-                download(song)
-            except Exception as e:
-                print(f"Warning: {e}. Continuing with album...")
+            download(song, "album")
         # the album may be unavailable or list the song with a different id
         for song in requested_songs:
-            if str(song["SNG_ID"]) in file_of_song:
-                continue
             if album_songs:
                 song = {**song, "ALB_ART_NAME": album_songs[0].get("ALB_ART_NAME") or song["ART_NAME"]}
-            try:
-                download(song)
-            except Exception as e:
-                print(f"Warning: {e}. Continuing with playlist...")
+            download(song, "playlist")
 
-    return file_of_song, all_files
+    # two songs can have the same file name
+    return files, list(dict.fromkeys(files.values()))
 
 
-def create_album_playlist_file(playlist_name, songs_absolute_location):
+def create_album_playlist_file(playlist_name, songs_absolute_location, song_format=None):
     # m3u8 file in the playlist directory with relative links to the songs in the albums directory
     playlist_name = clean_filename(playlist_name)
-    playlist_dir = os.path.join(config["download_dirs"]["playlists"], playlist_name)
+    playlist_dir = os.path.join(get_download_dir("playlists", song_format), playlist_name)
     os.makedirs(playlist_dir, exist_ok=True)
     m3u8_file_abs = os.path.join(playlist_dir, "00 {}.m3u8".format(playlist_name))
     print("Creating m3u8 file: '{}'".format(m3u8_file_abs))
@@ -332,7 +344,7 @@ def load_deezer_account_albums():
     # collects the albums download_deezer_account would download, without downloading anything
     global account_albums
     playlists, saved_albums = get_account_library()
-    size_key = "FILESIZE_{}".format(deezer.sound_format)
+    song_formats = deezer.get_available_formats()
     albums = {}
 
     def add_album(item):
@@ -344,7 +356,7 @@ def load_deezer_account_albums():
             "saved": False,
             "songs": {},
             "playlists": [],
-            "size": 0
+            "sizes": dict.fromkeys(song_formats, 0)
         })
 
     failed = []
@@ -362,7 +374,8 @@ def load_deezer_account_albums():
             album = add_album(song)
             if song["SNG_ID"] not in album["songs"]:
                 album["songs"][song["SNG_ID"]] = song["SNG_TITLE"]
-                album["size"] += int(song.get(size_key) or 0)
+                for song_format in song_formats:
+                    album["sizes"][song_format] += int(song.get(f"FILESIZE_{song_format}") or 0)
             if name not in album["playlists"]:
                 album["playlists"].append(name)
     for saved_album in saved_albums:
@@ -376,9 +389,10 @@ def load_deezer_account_albums():
 
 
 @sched.register_command()
-def download_deezer_account(whole_albums=True, excluded_albums=()):
+def download_deezer_account(whole_albums=True, excluded_albums=(), song_formats=(None,)):
     # downloads favorite songs, all playlists and all saved albums of the logged in account
     # excluded_albums: ids of albums to skip, including the songs of these albums
+    # song_formats: list of FLAC|MP3_320|MP3_128, everything is downloaded in each format (None: the configured format)
     excluded_albums = set(excluded_albums)
     playlists_of_account, saved_albums = get_account_library()
     album_ids = [str(album["ALB_ID"]) for album in saved_albums if str(album["ALB_ID"]) not in excluded_albums]
@@ -404,28 +418,31 @@ def download_deezer_account(whole_albums=True, excluded_albums=()):
     playlist_files = []
     if whole_albums:
         all_songs = [song for __, songs in playlists for song in songs]
-        file_of_song, all_files = download_albums(all_songs, album_ids, check_free_space)
+        files_of_songs, all_files = download_albums(all_songs, album_ids, check_free_space, song_formats)
         for name, songs in playlists:
-            files = get_files_of_songs(songs, file_of_song)
-            if files:
-                playlist_files.append(create_album_playlist_file(name, files))
+            for song_format in song_formats:
+                files = get_files_of_songs(songs, files_of_songs, song_format)
+                if files:
+                    playlist_files.append(create_album_playlist_file(name, files, song_format))
     else:
-        __, all_files = download_albums([], album_ids, check_free_space)
+        __, all_files = download_albums([], album_ids, check_free_space, song_formats)
         number_songs = sum(len(songs) for __, songs in playlists)
         done = 0
         for name, songs in playlists:
-            files = []
+            files = {song_format: [] for song_format in song_formats}
             for song in songs:
                 report_progress(done, number_songs)
                 done += 1
                 check_free_space()
-                try:
-                    files.append(download_song_and_get_absolute_filename(TYPE_PLAYLIST, song, name))
-                except Exception as e:
-                    print(f"Warning: {e}. Continuing with playlist...")
-            if files:
-                all_files += files
-                playlist_files.append(create_m3u8_file(list(files))[-1])
+                for song_format in song_formats:
+                    try:
+                        files[song_format].append(download_song_and_get_absolute_filename(TYPE_PLAYLIST, song, name, song_format))
+                    except Exception as e:
+                        print(f"Warning: {e}. Continuing with playlist...")
+            for files_of_format in files.values():
+                if files_of_format:
+                    all_files += files_of_format
+                    playlist_files.append(create_m3u8_file(list(files_of_format))[-1])
 
     if (playlists or album_ids) and not all_files:
         raise DeezerApiException("Could not download any song of the account")

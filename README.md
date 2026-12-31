@@ -128,6 +128,8 @@ To download only the songs of the playlist, untick "Download the whole album of 
 
 Click "Choose albums" to see the covers of all albums that would be downloaded and turn off the ones you don't want. The songs of these albums are skipped too. Your choice is saved in the browser and also used if you start the download again. With the api, send the ids as `"excluded_albums": ["123"]`.
 
+With a premium account you can choose FLAC, MP3 320 or both in one run (`"formats": ["FLAC", "MP3_320"]`). The format of the config (`quality`) is saved in the usual directories, the other one in `<base>/mp3` or `<base>/flac`. If a song only exists in one of the formats, the m3u8 files of both formats link to it.
+
 This can be a lot of data, so set `base` in the config to a disk with enough space (the default is in `/tmp`). The download stops if less than 2 GB are left. Start it again to continue, existing files are skipped.
 
 ## Specific use cases

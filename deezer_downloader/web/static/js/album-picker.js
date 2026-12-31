@@ -21,6 +21,10 @@ const album_picker = (function() {
         }
     }
 
+    function formats() {
+        return $('#deezer-account-format').val().split(',');
+    }
+
     function set_enabled(card, enabled) {
         if (enabled) {
             disabled.delete(card.album.id);
@@ -42,13 +46,15 @@ const album_picker = (function() {
         const enabled = cards.filter(card => !disabled.has(card.album.id));
         const size = enabled.reduce((sum, card) => {
             // saved albums are always downloaded completely
-            return sum + (whole_albums || card.album.saved ? info.album_gb : card.album.size / 1e9);
+            const whole = whole_albums || card.album.saved;
+            return sum + formats().reduce((gb, format) =>
+                gb + (whole ? info.album_gb[format] : card.album.sizes[format] / 1e9), 0);
         }, 0);
         $('#deezer_account_download')
             .text(enabled.length === cards.length ? 'Download all' : 'Download ' + enabled.length + ' albums')
             .prop('disabled', !enabled.length);
         status.text(enabled.length + ' of ' + cards.length + ' albums are on, roughly ' + Math.ceil(size) + ' GB (' +
-            info.format.replace('_', ' ') + '). ' + Math.floor(info.free_gb) + ' GB free.')
+            $('#deezer-account-format option:selected').text().trim() + '). ' + Math.floor(info.free_gb) + ' GB free.')
             .toggleClass('text-danger', size > info.free_gb).toggleClass('text-muted', size <= info.free_gb);
     }
 
@@ -171,9 +177,9 @@ const album_picker = (function() {
         $('#album-picker-sort').change(sort);
         $('#album-picker-on').click(() => set_shown(true));
         $('#album-picker-off').click(() => set_shown(false));
-        $('#deezer-account-whole-albums').change(update_summary);
+        $('#deezer-account-whole-albums, #deezer-account-format').change(update_summary);
         update_summary();
     });
 
-    return { disabled_albums: () => [...disabled] };
+    return { disabled_albums: () => [...disabled], formats };
 })();

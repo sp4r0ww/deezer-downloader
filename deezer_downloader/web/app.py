@@ -80,6 +80,11 @@ def validate_schema(*parameters_to_check, optional=()):
                 albums = j['excluded_albums']
                 if type(albums) is not list or not all(type(a) is str and a.isdecimal() for a in albums):
                     return jsonify({"error": "excluded_albums must be a list of album ids (strings)"}), 400
+            if "formats" in j.keys():
+                available = deezer.get_available_formats()
+                formats = j['formats']
+                if type(formats) is not list or not formats or not all(f in available for f in formats) or len(set(formats)) != len(formats):
+                    return jsonify({"error": "formats must be a list of these formats: {}".format(", ".join(available))}), 400
             if "query" in j.keys():
                 if type(j['query']) is not str:
                     return jsonify({"error": "query is not a string"}), 400
@@ -111,6 +116,8 @@ def index():
     return render_template("index.html",
                            api_root=config["http"]["api_root"],
                            static_root=config["http"]["static_root"],
+                           song_formats=deezer.get_available_formats(),
+                           default_format=deezer.sound_format,
                            use_mpd=str(config['mpd'].getboolean('use_mpd')).lower())
 
 
@@ -271,13 +278,15 @@ def deezer_playlist_download():
 
 
 @app.route('/account/deezer', methods=['POST'])
-@validate_schema(optional=("whole_albums", "excluded_albums"))
+@validate_schema(optional=("whole_albums", "excluded_albums", "formats"))
 def deezer_account_download():
     """
     downloads everything saved in the account of the arl cookie: favorite songs, playlists and albums
     para:
         whole_albums: True|False (optional, default: True. False: only download the songs of the playlists/favorites)
         excluded_albums: list of album ids (optional). These albums and their songs are not downloaded
+        formats: list of FLAC|MP3_320 or MP3_128 without premium (optional, default: the configured quality).
+            Everything is downloaded in each format. A format that is not the configured one is saved in <base>/<flac|mp3>
     """
     user_input = request.get_json(force=True)
     # two of these tasks would write the same files
@@ -286,7 +295,8 @@ def deezer_account_download():
         return jsonify({"task_id": id(task), "already_running": True})
     task = sched.enqueue_task("Downloading Deezer account", "download_deezer_account",
                               whole_albums=user_input.get('whole_albums', True),
-                              excluded_albums=user_input.get('excluded_albums', []))
+                              excluded_albums=user_input.get('excluded_albums', []),
+                              song_formats=user_input.get('formats', [deezer.sound_format]))
     return jsonify({"task_id": id(task), "already_running": False})
 
 
@@ -306,7 +316,7 @@ def load_account_albums():
 def show_account_albums():
     """
     return:
-        json: { state, progress, error, [ albums ], free_gb, album_gb }
+        json: { state, progress, error, [ albums ], free_gb, album_gb: { format: size } }
         state: none|loading|done. If there is an error, the albums that could be loaded are returned
     """
     tasks = [task for task in list(sched.all_tasks) if task.fn_name == "load_deezer_account_albums"]
@@ -320,8 +330,7 @@ def show_account_albums():
         "error": str(task.exception) if task.exception else None,
         "albums": music_backend.account_albums,
         "free_gb": shutil.disk_usage(BASE_DIR).free / 1000 ** 3,
-        "album_gb": ALBUM_SIZE_GB.get(deezer.sound_format, 0.048),
-        "format": deezer.sound_format
+        "album_gb": ALBUM_SIZE_GB
     })
 
 

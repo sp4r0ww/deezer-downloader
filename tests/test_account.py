@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import SimpleNamespace
 
 
@@ -121,7 +122,7 @@ def test_interrupted_download_leaves_no_song(monkeypatch, tmp_path):
             yield b"x"
             raise ConnectionError("gone")
 
-    monkeypatch.setattr(deezer, "get_song_url", lambda token: "url")
+    monkeypatch.setattr(deezer, "get_song_url", lambda token, song_format: "url")
     monkeypatch.setattr(deezer, "session", SimpleNamespace(get=lambda *args, **kwargs: Response()))
     out = tmp_path / "song.mp3"
     with pytest.raises(DeezerApiException):
@@ -153,7 +154,7 @@ def test_song_is_tagged_before_it_gets_its_name(monkeypatch, tmp_path, cover_wor
             raise deezer.requests.exceptions.ConnectionError("gone")
         return b"jpg"
 
-    monkeypatch.setattr(deezer, "get_song_url", lambda token: "url")
+    monkeypatch.setattr(deezer, "get_song_url", lambda token, song_format: "url")
     monkeypatch.setattr(deezer, "session", SimpleNamespace(get=lambda *args, **kwargs: Response()))
     monkeypatch.setattr(deezer, "decryptfile", decryptfile)
     monkeypatch.setattr(deezer, "downloadpicture", cover)
@@ -180,7 +181,7 @@ def test_api_starts_account_only_once(monkeypatch):
     client = web.app.test_client()
     assert client.post("/account/deezer", json={}).json["already_running"] is False
     assert client.post("/account/deezer", json={"whole_albums": False}).json["already_running"] is True
-    assert [t.kwargs for t in tasks] == [{"whole_albums": True, "excluded_albums": []}]
+    assert [t.kwargs for t in tasks] == [{"whole_albums": True, "excluded_albums": [], "song_formats": [deezer.sound_format]}]
     tasks[0].state = "failed"
     assert client.post("/account/deezer", json={"whole_albums": False}).json["already_running"] is False
     assert client.post("/account/deezer", json={"whole_albums": 1}).status_code == 400
@@ -200,13 +201,13 @@ def test_everything_excluded(account):
 
 
 def test_load_albums(account, monkeypatch):
-    monkeypatch.setattr(deezer, "sound_format", "FLAC")
+    monkeypatch.setattr(deezer, "web_sound_quality", {"lossless": True})
     account.playlists["1"] = [{**song(3, "10"), "FILESIZE_FLAC": "100"}, song(5, "20", artist="Guest"), song(-1, "0")]
     account.playlists["2"] = [{**song(3, "10"), "FILESIZE_FLAC": "100"}, {**song(1, "10"), "FILESIZE_FLAC": "50"}]
     music_backend.load_deezer_account_albums()
     first, second = music_backend.account_albums
     assert first == {"id": "10", "title": "Album 10", "artist": "Artist", "cover": "", "saved": False,
-                     "songs": ["Song 3", "Song 1", "Song 2"], "playlists": ["Favorites", "Mix", "mix"], "size": 150}
+                     "songs": ["Song 3", "Song 1", "Song 2"], "playlists": ["Favorites", "Mix", "mix"], "sizes": {"FLAC": 150, "MP3_320": 0}}
     assert (second["id"], second["artist"], second["saved"], second["songs"]) == ("20", "Album Artist", True, ["Song 5"])
     assert account.downloaded == [] and account.fetched_albums == []
 
@@ -268,3 +269,74 @@ def test_cover(web, monkeypatch):
         raise deezer.requests.exceptions.HTTPError("403")
     monkeypatch.setattr(deezer, "get_cover_thumbnail", blocked)
     assert client.get("/cover/" + "a" * 32).status_code == 404
+
+
+BOTH = ["FLAC", "MP3_320"]
+
+
+@pytest.mark.parametrize("configured, other", [("FLAC", "mp3"), ("MP3_320", "flac")])
+@pytest.mark.parametrize("whole_albums", [True, False])
+def test_both_formats(account, monkeypatch, configured, other, whole_albums):
+    monkeypatch.setattr(deezer, "sound_format", configured)
+    result = music_backend.download_deezer_account(whole_albums=whole_albums, song_formats=BOTH)
+    # the second format does not need more requests
+    assert sorted(account.fetched_albums) == (["10", "20", "404"] if whole_albums else ["20"])
+    assert sorted(account.downloaded) == sorted(["1", "2", "3", "4", "5", "9"] * 2)
+    assert account.formats.count("FLAC") == account.formats.count("MP3_320") == 6
+    extension = "flac" if configured == "FLAC" else "mp3"
+    usual = [p for name in ("albums", "playlists") for p in (account.path / name).rglob("*.*") if p.is_file()]
+    second = [p for p in (account.path / other).rglob("*.*") if p.is_file()]
+    assert {p.suffix for p in usual} == {"." + extension, ".m3u8"}
+    assert {p.suffix for p in second} == {"." + other, ".m3u8"}
+    assert len(usual) == len(second) == 9
+    assert len(result) == 6
+    m3u8 = account.path / other / "playlists" / "Favorites" / "00 Favorites.m3u8"
+    files = [m3u8.parent / line for line in m3u8.read_text().splitlines()]
+    assert [f.read_text() for f in files] == ["3", "9"] and {f.suffix for f in files} == {"." + other}
+    account.downloaded.clear()
+    music_backend.download_deezer_account(whole_albums=whole_albums, song_formats=BOTH)
+    assert account.downloaded == []
+
+
+def test_song_that_exists_in_one_format(account, monkeypatch):
+    monkeypatch.setattr(deezer, "sound_format", "FLAC")
+    account.broken_songs = {("3", "FLAC")}
+    music_backend.download_deezer_account(song_formats=BOTH)
+    assert account.downloaded.count("3") == 1
+    lines = (account.path / "playlists" / "Favorites" / "00 Favorites.m3u8").read_text().splitlines()
+    assert [Path(line).suffix for line in lines] == [".mp3", ".flac"]
+    assert read_playlists(account)["Favorites"] == ["3", "9"]
+
+
+@pytest.mark.parametrize("lossless, formats, status", [
+    (True, ["FLAC", "MP3_320"], 200), (True, ["MP3_320"], 200), (False, ["MP3_128"], 200), (False, ["FLAC"], 400),
+    (True, [], 400), (True, "FLAC", 400), (True, ["FLAC", "FLAC"], 400), (True, [["FLAC"]], 400)])
+def test_api_formats(web, monkeypatch, lossless, formats, status):
+    monkeypatch.setattr(deezer, "web_sound_quality", {"lossless": lossless})
+    calls = []
+    monkeypatch.setattr(web.sched, "enqueue_task", lambda desc, command, **kwargs: calls.append(kwargs["song_formats"]))
+    assert web.app.test_client().post("/account/deezer", json={"formats": formats}).status_code == status
+    assert calls == ([formats] if status == 200 else [])
+
+
+@pytest.mark.parametrize("lossless, options", [(True, 3), (False, 1)])
+def test_format_selection(web, monkeypatch, lossless, options):
+    monkeypatch.setattr(deezer, "web_sound_quality", {"lossless": lossless})
+    monkeypatch.setattr(deezer, "sound_format", "MP3_320" if lossless else "MP3_128")
+    html = web.app.test_client().get("/").data.decode()
+    select = html.split('id="deezer-account-format"')[1].split("</select>")[0]
+    assert select.count("<option") == options and select.count("selected") == 1
+    assert ('value="FLAC,MP3_320">FLAC + MP3 320<' in select) is lossless
+
+
+def test_format_is_requested_from_deezer(monkeypatch):
+    asked = []
+
+    def post(url, json, headers):
+        asked.append(json["media"][0]["formats"][0]["format"])
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": [{"media": [{"sources": [{"url": "u"}]}]}]})
+    monkeypatch.setattr(deezer.requests, "post", post)
+    monkeypatch.setattr(deezer, "sound_format", "FLAC")
+    deezer.get_song_url("t")
+    deezer.get_song_url("t", "MP3_320")
+    assert asked == ["FLAC", "MP3_320"]
